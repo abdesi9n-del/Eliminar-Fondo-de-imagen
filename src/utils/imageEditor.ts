@@ -46,6 +46,40 @@ export function canvasCoordsToImageCoords(
 }
 
 /**
+ * Transforms subject image local pixel coordinates back to canvas coordinates
+ */
+export function imageCoordsToCanvasCoords(
+  imgX: number,
+  imgY: number,
+  imgWidth: number,
+  imgHeight: number,
+  canvasDims: CanvasDimensions,
+  transform: SubjectTransform
+): { canvasX: number; canvasY: number } {
+  const layout = calculateSubjectLayout(imgWidth, imgHeight, canvasDims, transform);
+  const scale = layout.drawWidth / imgWidth;
+
+  let dx = (imgX - imgWidth / 2) * scale;
+  let dy = (imgY - imgHeight / 2) * scale;
+
+  if (transform.flipX) dx = -dx;
+  if (transform.flipY) dy = -dy;
+
+  if (transform.rotation !== 0) {
+    const rad = (transform.rotation * Math.PI) / 180;
+    const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
+    const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
+    dx = rx;
+    dy = ry;
+  }
+
+  return {
+    canvasX: layout.centerX + dx,
+    canvasY: layout.centerY + dy,
+  };
+}
+
+/**
  * Magic Wand: Tap on any part of the image to erase that connected region or color
  */
 export function magicWandErase(

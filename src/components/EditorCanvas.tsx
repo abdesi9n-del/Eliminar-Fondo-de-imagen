@@ -34,6 +34,7 @@ import {
 import { calculateSubjectLayout, renderComposition } from '../utils/canvasRenderer';
 import { 
   canvasCoordsToImageCoords, 
+  imageCoordsToCanvasCoords,
   canvasRectToImageRect,
   eraseOutsideRect,
   eraseInsideRect,
@@ -101,6 +102,9 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
   const [hasPaintedAny, setHasPaintedAny] = useState<boolean>(false);
   const isPaintingRef = useRef<boolean>(false);
   const lastBrushImgPosRef = useRef<{ x: number; y: number } | null>(null);
+  const [brushAnchorImgPos, setBrushAnchorImgPos] = useState<{ x: number; y: number } | null>(null);
+  const brushAnchorImgPosRef = useRef<{ x: number; y: number } | null>(null);
+  const [isShiftPressed, setIsShiftPressed] = useState<boolean>(false);
 
   // Split Comparison Slider (0 to 100%)
   const [compareSplit, setCompareSplit] = useState<number>(50);
@@ -136,6 +140,32 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
   useEffect(() => {
     fitToView();
   }, [fitToView]);
+
+  // Track Shift key for straight-line brush mode
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setIsShiftPressed(true);
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setIsShiftPressed(false);
+    };
+    const handleBlur = () => setIsShiftPressed(false);
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, []);
+
+  // Reset brush straight-line anchor when switching tools or loading a new original image
+  useEffect(() => {
+    brushAnchorImgPosRef.current = null;
+    setBrushAnchorImgPos(null);
+  }, [toolMode, originalImg]);
 
   // Sync working canvas with cutoutImg
   useEffect(() => {
@@ -251,8 +281,20 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
         isPaintingRef.current = true;
         setIsPainting(true);
         setHasPaintedAny(true);
-        lastBrushImgPosRef.current = { x: imgCoords.x, y: imgCoords.y };
-        applyBrushStroke(imgCoords.x, imgCoords.y, imgCoords.x, imgCoords.y);
+        setIsShiftPressed(e.shiftKey);
+
+        const anchor = brushAnchorImgPosRef.current;
+        if (e.shiftKey && anchor) {
+          // Shift + Click: draw straight line from previous anchor to clicked point
+          applyBrushStroke(anchor.x, anchor.y, imgCoords.x, imgCoords.y);
+        } else {
+          applyBrushStroke(imgCoords.x, imgCoords.y, imgCoords.x, imgCoords.y);
+        }
+
+        const point = { x: imgCoords.x, y: imgCoords.y };
+        lastBrushImgPosRef.current = point;
+        brushAnchorImgPosRef.current = point;
+        setBrushAnchorImgPos(point);
       }
       return;
     }
@@ -310,6 +352,10 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
 
   // Pointer Move handler
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.shiftKey !== isShiftPressed) {
+      setIsShiftPressed(e.shiftKey);
+    }
+
     const rect = canvasRef.current?.getBoundingClientRect();
     if (rect) {
       setMousePos({
@@ -347,7 +393,9 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
         );
         const prev = lastBrushImgPosRef.current || { x: imgCoords.x, y: imgCoords.y };
         applyBrushStroke(prev.x, prev.y, imgCoords.x, imgCoords.y);
-        lastBrushImgPosRef.current = { x: imgCoords.x, y: imgCoords.y };
+        const point = { x: imgCoords.x, y: imgCoords.y };
+        lastBrushImgPosRef.current = point;
+        brushAnchorImgPosRef.current = point;
       }
       return;
     }
@@ -385,6 +433,9 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
       return;
     }
     if (isPaintingRef.current && hasPaintedAny && workingCutoutCanvasRef.current) {
+      if (brushAnchorImgPosRef.current) {
+        setBrushAnchorImgPos(brushAnchorImgPosRef.current);
+      }
       const newUrl = workingCutoutCanvasRef.current.toDataURL('image/png');
       onApplyImageEdit(newUrl);
     }
@@ -701,9 +752,20 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
             )}
             <span>
               {toolMode === 'erase'
-                ? 'Pinta sobre la imagen para borrar en tiempo real'
-                : 'Pinta sobre la guía tenue para restaurar partes borradas'}
+                ? 'Pinta para borrar en tiempo real'
+                : 'Pinta sobre la guía tenue para restaurar'}
             </span>
+          </div>
+
+          <div className={`h-4 w-px ${toolMode === 'erase' ? 'bg-red-800' : 'bg-emerald-800'}`}></div>
+
+          <div className={`flex items-center space-x-1.5 px-2 py-0.5 rounded-lg border text-[11px] transition-colors ${
+            isShiftPressed && brushAnchorImgPos
+              ? 'bg-amber-500/25 border-amber-400 text-amber-200 font-semibold'
+              : 'bg-black/25 border-white/10 text-neutral-300'
+          }`}>
+            <kbd className="font-mono text-[10px] px-1 py-0.2 rounded bg-black/40 border border-white/15">Shift</kbd>
+            <span>+ clic: línea recta</span>
           </div>
 
           <div className={`h-4 w-px ${toolMode === 'erase' ? 'bg-red-800' : 'bg-emerald-800'}`}></div>
@@ -830,6 +892,62 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
             <div className="absolute -bottom-1 -right-1 w-2 h-2 bg-indigo-400 rounded-full"></div>
           </div>
         )}
+
+        {/* Straight-Line Anchor & Shift Preview Guide */}
+        {(toolMode === 'erase' || toolMode === 'restore') && brushAnchorImgPos && cutoutImg && cutoutImg.naturalWidth > 0 && (() => {
+          const anchorCanvas = imageCoordsToCanvasCoords(
+            brushAnchorImgPos.x,
+            brushAnchorImgPos.y,
+            cutoutImg.naturalWidth,
+            cutoutImg.naturalHeight,
+            canvasDims,
+            transform
+          );
+          const ax = anchorCanvas.canvasX * zoom;
+          const ay = anchorCanvas.canvasY * zoom;
+          const strokeColor = toolMode === 'erase' ? 'rgba(248, 113, 113, 0.95)' : 'rgba(52, 211, 153, 0.95)';
+          const bandColor = toolMode === 'erase' ? 'rgba(239, 68, 68, 0.18)' : 'rgba(34, 197, 94, 0.18)';
+
+          return (
+            <>
+              {/* Anchor point marker */}
+              <div
+                className="absolute w-3 h-3 rounded-full border-2 border-white pointer-events-none -translate-x-1/2 -translate-y-1/2 z-30 shadow-md"
+                style={{
+                  left: `${ax}px`,
+                  top: `${ay}px`,
+                  backgroundColor: toolMode === 'erase' ? '#ef4444' : '#10b981',
+                }}
+              />
+
+              {/* Live Straight Line Guide when holding Shift */}
+              {isShiftPressed && mousePos && !isPainting && (
+                <svg
+                  className="absolute inset-0 w-full h-full pointer-events-none z-25 overflow-visible"
+                >
+                  <line
+                    x1={ax}
+                    y1={ay}
+                    x2={mousePos.x}
+                    y2={mousePos.y}
+                    stroke={bandColor}
+                    strokeWidth={Math.max(2, brushSettings.size * zoom)}
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1={ax}
+                    y1={ay}
+                    x2={mousePos.x}
+                    y2={mousePos.y}
+                    stroke={strokeColor}
+                    strokeWidth={2}
+                    strokeDasharray="6 4"
+                  />
+                </svg>
+              )}
+            </>
+          );
+        })()}
 
         {/* Brush Cursor Indicator */}
         {(toolMode === 'erase' || toolMode === 'restore') && mousePos && (

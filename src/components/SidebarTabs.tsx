@@ -1158,6 +1158,10 @@ export const SidebarTabs: React.FC<SidebarTabsProps> = ({
                     className="w-full accent-indigo-500 cursor-pointer"
                   />
                 </div>
+
+                <div className="p-3 rounded-xl bg-neutral-900 border border-neutral-800 text-[11px] text-neutral-300 leading-relaxed">
+                  📏 <strong>Línea recta (<kbd className="px-1.5 py-0.5 rounded bg-neutral-800 border border-neutral-700 text-neutral-200 font-mono text-[10px]">Shift</kbd> + clic):</strong> Haz clic en un punto, mantén <strong className="text-white">Shift</strong> y toca otro punto para borrar o restaurar en línea recta continua.
+                </div>
               </div>
             )}
 
