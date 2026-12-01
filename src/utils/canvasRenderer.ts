@@ -59,7 +59,7 @@ export function calculateSubjectLayout(
  */
 export async function renderComposition(
   canvas: HTMLCanvasElement,
-  cutoutImg: HTMLImageElement | null,
+  cutoutImg: HTMLImageElement | HTMLCanvasElement | null,
   canvasDims: CanvasDimensions,
   transform: SubjectTransform,
   bgConfig: BackgroundConfig,
@@ -67,18 +67,23 @@ export async function renderComposition(
     exportScale?: number;
     showCheckerboard?: boolean;
     bgImageElement?: HTMLImageElement | null;
+    ghostOriginalImg?: HTMLImageElement | null;
+    ghostOpacity?: number;
   } = {}
 ) {
   const exportScale = options.exportScale || 1;
   const totalW = Math.round(canvasDims.width * exportScale);
   const totalH = Math.round(canvasDims.height * exportScale);
 
-  canvas.width = totalW;
-  canvas.height = totalH;
+  if (canvas.width !== totalW || canvas.height !== totalH) {
+    canvas.width = totalW;
+    canvas.height = totalH;
+  }
 
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
+  ctx.clearRect(0, 0, totalW, totalH);
   ctx.save();
   ctx.scale(exportScale, exportScale);
 
@@ -137,14 +142,42 @@ export async function renderComposition(
     ctx.drawImage(bgImg, dx, dy, dw, dh);
   }
 
+  // Determine readiness and dimensions for both HTMLImageElement and HTMLCanvasElement
+  const isSubjectReady =
+    cutoutImg instanceof HTMLCanvasElement
+      ? cutoutImg.width > 0 && cutoutImg.height > 0
+      : Boolean(cutoutImg && cutoutImg.complete && cutoutImg.naturalWidth > 0);
+
   // 2. Draw Subject & Shadow
-  if (cutoutImg && cutoutImg.complete && cutoutImg.naturalWidth > 0) {
+  if (isSubjectReady && cutoutImg) {
+    const srcW = cutoutImg instanceof HTMLCanvasElement ? cutoutImg.width : cutoutImg.naturalWidth;
+    const srcH = cutoutImg instanceof HTMLCanvasElement ? cutoutImg.height : cutoutImg.naturalHeight;
     const layout = calculateSubjectLayout(
-      cutoutImg.naturalWidth,
-      cutoutImg.naturalHeight,
+      srcW,
+      srcH,
       canvasDims,
       transform
     );
+
+    // Optional Ghost Reference of Original Image (used while restoring erased parts)
+    const ghostImg = options.ghostOriginalImg;
+    if (ghostImg && ghostImg.complete && ghostImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.translate(layout.centerX, layout.centerY);
+      if (transform.rotation !== 0) {
+        ctx.rotate((transform.rotation * Math.PI) / 180);
+      }
+      ctx.scale(transform.flipX ? -1 : 1, transform.flipY ? -1 : 1);
+      ctx.globalAlpha = options.ghostOpacity ?? 0.28;
+      ctx.drawImage(
+        ghostImg,
+        -layout.drawWidth / 2,
+        -layout.drawHeight / 2,
+        layout.drawWidth,
+        layout.drawHeight
+      );
+      ctx.restore();
+    }
 
     // Realistic Drop Shadow
     if (bgConfig.shadow && bgConfig.shadow.enabled && bgConfig.shadow.opacity > 0) {

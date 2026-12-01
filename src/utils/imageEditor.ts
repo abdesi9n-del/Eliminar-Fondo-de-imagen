@@ -228,6 +228,8 @@ export function brushEraseCircle(
   ctx.restore();
 }
 
+let restoreStampCanvas: HTMLCanvasElement | null = null;
+
 /**
  * Brush Restore: Restores original pixels from source image onto cutout
  */
@@ -239,19 +241,56 @@ export function brushRestoreCircle(
   radius: number,
   hardness: number
 ): void {
+  if (!originalImg.complete || originalImg.naturalWidth === 0) return;
   const ctx = cutoutCanvas.getContext('2d');
   if (!ctx) return;
 
+  if (hardness >= 0.95 || radius < 2) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(originalImg, 0, 0, cutoutCanvas.width, cutoutCanvas.height);
+    ctx.restore();
+    return;
+  }
+
+  // Soft-edged restore using a small reusable stamp canvas
+  const stampSize = Math.ceil(radius * 2) + 4;
+  const offsetX = centerX - stampSize / 2;
+  const offsetY = centerY - stampSize / 2;
+
+  if (!restoreStampCanvas) {
+    restoreStampCanvas = document.createElement('canvas');
+  }
+  if (restoreStampCanvas.width !== stampSize || restoreStampCanvas.height !== stampSize) {
+    restoreStampCanvas.width = stampSize;
+    restoreStampCanvas.height = stampSize;
+  }
+
+  const sCtx = restoreStampCanvas.getContext('2d');
+  if (!sCtx) return;
+
+  sCtx.clearRect(0, 0, stampSize, stampSize);
+  sCtx.save();
+  // Draw aligned region from originalImg
+  sCtx.drawImage(originalImg, -offsetX, -offsetY, cutoutCanvas.width, cutoutCanvas.height);
+
+  // Apply radial feather mask
+  sCtx.globalCompositeOperation = 'destination-in';
+  const cx = stampSize / 2;
+  const cy = stampSize / 2;
+  const grad = sCtx.createRadialGradient(cx, cy, radius * hardness, cx, cy, radius);
+  grad.addColorStop(0, 'rgba(0,0,0,1)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  sCtx.fillStyle = grad;
+  sCtx.beginPath();
+  sCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+  sCtx.fill();
+  sCtx.restore();
+
   ctx.save();
-
-  // Create clipping mask for the brush circle
-  ctx.beginPath();
-  ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-  ctx.clip();
-
-  // Draw the original image over the clipped region
-  ctx.drawImage(originalImg, 0, 0, cutoutCanvas.width, cutoutCanvas.height);
-
+  ctx.drawImage(restoreStampCanvas, offsetX, offsetY);
   ctx.restore();
 }
 

@@ -99,6 +99,8 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
   // Brush drawing state
   const [isPainting, setIsPainting] = useState<boolean>(false);
   const [hasPaintedAny, setHasPaintedAny] = useState<boolean>(false);
+  const isPaintingRef = useRef<boolean>(false);
+  const lastBrushImgPosRef = useRef<{ x: number; y: number } | null>(null);
 
   // Split Comparison Slider (0 to 100%)
   const [compareSplit, setCompareSplit] = useState<number>(50);
@@ -137,7 +139,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
 
   // Sync working canvas with cutoutImg
   useEffect(() => {
-    if (!cutoutImg || cutoutImg.naturalWidth === 0) return;
+    if (!cutoutImg || cutoutImg.naturalWidth === 0 || isPaintingRef.current) return;
     if (!workingCutoutCanvasRef.current) {
       workingCutoutCanvasRef.current = document.createElement('canvas');
     }
@@ -156,10 +158,17 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    renderComposition(canvas, cutoutImg, canvasDims, transform, bgConfig, {
+    const activeSource =
+      isPaintingRef.current && workingCutoutCanvasRef.current
+        ? workingCutoutCanvasRef.current
+        : cutoutImg;
+
+    renderComposition(canvas, activeSource, canvasDims, transform, bgConfig, {
       showCheckerboard: true,
+      ghostOriginalImg: toolMode === 'restore' ? originalImg : null,
+      ghostOpacity: 0.28,
     });
-  }, [cutoutImg, canvasDims, transform, bgConfig]);
+  }, [cutoutImg, canvasDims, transform, bgConfig, toolMode, originalImg]);
 
   // Comparison canvas rendering
   useEffect(() => {
@@ -238,10 +247,12 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
 
     // 2. BRUSH ERASE or RESTORE
     if (toolMode === 'erase' || toolMode === 'restore') {
-      if (imgCoords.inside && workingCutoutCanvasRef.current) {
+      if (workingCutoutCanvasRef.current) {
+        isPaintingRef.current = true;
         setIsPainting(true);
         setHasPaintedAny(true);
-        applyBrushAtCoords(imgCoords.x, imgCoords.y);
+        lastBrushImgPosRef.current = { x: imgCoords.x, y: imgCoords.y };
+        applyBrushStroke(imgCoords.x, imgCoords.y, imgCoords.x, imgCoords.y);
       }
       return;
     }
@@ -258,27 +269,41 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
     }
   };
 
-  // Paint circle on working canvas at local image coordinates
-  const applyBrushAtCoords = (imgX: number, imgY: number) => {
+  // Paint interpolated stroke on working canvas at local image coordinates
+  const applyBrushStroke = (fromX: number, fromY: number, toX: number, toY: number) => {
     if (!workingCutoutCanvasRef.current || !cutoutImg) return;
     const wc = workingCutoutCanvasRef.current;
-    
+
     // Scale brush radius to image coordinates
     const layout = calculateSubjectLayout(cutoutImg.naturalWidth, cutoutImg.naturalHeight, canvasDims, transform);
     const scale = layout.drawWidth / cutoutImg.naturalWidth;
-    const brushRadius = (brushSettings.size / 2) / (scale || 1);
+    const brushRadius = Math.max(1, (brushSettings.size / 2) / (scale || 1));
 
-    if (toolMode === 'erase') {
-      brushEraseCircle(wc, imgX, imgY, brushRadius, brushSettings.hardness);
-    } else if (toolMode === 'restore' && originalImg) {
-      brushRestoreCircle(wc, originalImg, imgX, imgY, brushRadius, brushSettings.hardness);
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const dist = Math.hypot(dx, dy);
+    const step = Math.max(1, brushRadius * 0.3);
+    const steps = Math.max(1, Math.ceil(dist / step));
+
+    for (let i = 0; i <= steps; i++) {
+      const t = steps === 0 ? 0 : i / steps;
+      const ix = fromX + dx * t;
+      const iy = fromY + dy * t;
+
+      if (toolMode === 'erase') {
+        brushEraseCircle(wc, ix, iy, brushRadius, brushSettings.hardness);
+      } else if (toolMode === 'restore' && originalImg) {
+        brushRestoreCircle(wc, originalImg, ix, iy, brushRadius, brushSettings.hardness);
+      }
     }
 
-    // Fast preview re-render
+    // Fast live preview re-render keeping the image always visible
     const mainCanvas = canvasRef.current;
     if (mainCanvas) {
-      renderComposition(mainCanvas, wc as unknown as HTMLImageElement, canvasDims, transform, bgConfig, {
+      renderComposition(mainCanvas, wc, canvasDims, transform, bgConfig, {
         showCheckerboard: true,
+        ghostOriginalImg: toolMode === 'restore' ? originalImg : null,
+        ghostOpacity: 0.28,
       });
     }
   };
@@ -309,7 +334,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
     }
 
     // Painting with brush
-    if (isPainting && (toolMode === 'erase' || toolMode === 'restore') && cutoutImg) {
+    if (isPaintingRef.current && (toolMode === 'erase' || toolMode === 'restore') && cutoutImg) {
       const coords = getCanvasCoordsFromEvent(e);
       if (coords) {
         const imgCoords = canvasCoordsToImageCoords(
@@ -320,9 +345,9 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
           canvasDims,
           transform
         );
-        if (imgCoords.inside) {
-          applyBrushAtCoords(imgCoords.x, imgCoords.y);
-        }
+        const prev = lastBrushImgPosRef.current || { x: imgCoords.x, y: imgCoords.y };
+        applyBrushStroke(prev.x, prev.y, imgCoords.x, imgCoords.y);
+        lastBrushImgPosRef.current = { x: imgCoords.x, y: imgCoords.y };
       }
       return;
     }
@@ -359,10 +384,12 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
       }
       return;
     }
-    if (isPainting && hasPaintedAny && workingCutoutCanvasRef.current) {
+    if (isPaintingRef.current && hasPaintedAny && workingCutoutCanvasRef.current) {
       const newUrl = workingCutoutCanvasRef.current.toDataURL('image/png');
       onApplyImageEdit(newUrl);
     }
+    isPaintingRef.current = false;
+    lastBrushImgPosRef.current = null;
     setIsPainting(false);
     setHasPaintedAny(false);
     setIsDraggingSubject(false);
@@ -659,6 +686,45 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
         </div>
       )}
 
+      {/* Floating Brush Bar for Erase / Restore */}
+      {(toolMode === 'erase' || toolMode === 'restore') && (
+        <div className={`absolute top-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-2xl shadow-xl flex items-center space-x-3 text-xs z-30 backdrop-blur-md animate-in fade-in slide-in-from-top-2 whitespace-nowrap border ${
+          toolMode === 'erase'
+            ? 'bg-red-950/90 border-red-500/40 text-red-100'
+            : 'bg-emerald-950/90 border-emerald-500/40 text-emerald-100'
+        }`}>
+          <div className="flex items-center space-x-1.5">
+            {toolMode === 'erase' ? (
+              <Eraser className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            ) : (
+              <Paintbrush className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            )}
+            <span>
+              {toolMode === 'erase'
+                ? 'Pinta sobre la imagen para borrar en tiempo real'
+                : 'Pinta sobre la guía tenue para restaurar partes borradas'}
+            </span>
+          </div>
+
+          <div className={`h-4 w-px ${toolMode === 'erase' ? 'bg-red-800' : 'bg-emerald-800'}`}></div>
+
+          <div className="flex items-center space-x-2">
+            <span className="text-[11px] text-neutral-300">Tamaño:</span>
+            <input
+              type="range"
+              min="5"
+              max="150"
+              value={brushSettings.size}
+              onChange={(e) => onUpdateBrushSettings({ size: Number(e.target.value) })}
+              className="w-20 accent-indigo-400 cursor-pointer"
+            />
+            <span className="font-mono text-[11px] text-white w-9 text-right">
+              {brushSettings.size}px
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Floating Canvas Viewport */}
       <div
         className="relative shadow-2xl transition-transform duration-75"
@@ -768,13 +834,14 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
         {/* Brush Cursor Indicator */}
         {(toolMode === 'erase' || toolMode === 'restore') && mousePos && (
           <div
-            className="absolute rounded-full border-2 border-white pointer-events-none shadow-sm -translate-x-1/2 -translate-y-1/2 z-30"
+            className="absolute rounded-full border-2 pointer-events-none shadow-sm -translate-x-1/2 -translate-y-1/2 z-30"
             style={{
               left: `${mousePos.x}px`,
               top: `${mousePos.y}px`,
               width: `${brushSettings.size * zoom}px`,
               height: `${brushSettings.size * zoom}px`,
-              backgroundColor: toolMode === 'erase' ? 'rgba(239, 68, 68, 0.25)' : 'rgba(34, 197, 94, 0.25)',
+              borderColor: toolMode === 'erase' ? 'rgba(248, 113, 113, 0.95)' : 'rgba(52, 211, 153, 0.95)',
+              backgroundColor: toolMode === 'erase' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(34, 197, 94, 0.12)',
             }}
           />
         )}
